@@ -46,7 +46,7 @@
 #include "plugins/MediaPlugin.h"
 #include "plugins/ControllerPlugin.h"
 
-#define MEDIALOOP_VERSION "2026.12.22.2"
+#define MEDIALOOP_VERSION "2026.12.22.3"
 #define ML_EXPORT extern "C" __declspec(dllexport)
 
 namespace fs = std::filesystem;
@@ -328,8 +328,8 @@ static vector<fs::path> ResolveFiles(const string& spec, const fs::path& tableFo
 class Player
 {
 public:
-   explicit Player(vector<fs::path> files, int imageSeconds, unsigned int maxW, unsigned int maxH)
-      : m_files(std::move(files)), m_imageSeconds(imageSeconds), m_maxW(maxW), m_maxH(maxH)
+   explicit Player(string label, vector<fs::path> files, int imageSeconds, unsigned int maxW, unsigned int maxH)
+      : m_label(std::move(label)), m_files(std::move(files)), m_imageSeconds(imageSeconds), m_maxW(maxW), m_maxH(maxH)
    {
       m_running = true;
       m_thread = std::thread(&Player::Run, this);
@@ -397,7 +397,7 @@ private:
       std::ifstream f(path, std::ios::binary | std::ios::ate);
       if (!f)
       {
-         Log("cannot read picture " + PathUtf8(path));
+         Log(m_label + " | cannot read picture " + PathUtf8(path));
          return;
       }
       const std::streamsize size = f.tellg();
@@ -407,9 +407,10 @@ private:
       VPXTexture tex = vpxApi->CreateTexture(data.data(), (int)size);
       if (tex == nullptr)
       {
-         Log("cannot decode picture " + PathUtf8(path));
+         Log(m_label + " | cannot decode picture " + PathUtf8(path.filename()));
          return;
       }
+      Log(m_label + " | showing picture " + PathUtf8(path.filename()));
       VPXTexture old = nullptr;
       {
          std::lock_guard lock(m_mutex);
@@ -433,14 +434,14 @@ private:
       Media media = mediaApi->Open(PathUtf8(path).c_str(), MEDIA_OPEN_DEFAULT);
       if (media == nullptr)
       {
-         Log("cannot open video " + PathUtf8(path));
+         Log(m_label + " | cannot open video " + PathUtf8(path));
          return Wait(5.0);
       }
       MediaInfo info {};
       mediaApi->GetInfo(media, &info);
       if (info.videoWidth == 0 || info.videoHeight == 0)
       {
-         Log("no video stream in " + PathUtf8(path));
+         Log(m_label + " | no video stream in " + PathUtf8(path.filename()));
          mediaApi->Close(media);
          return Wait(5.0);
       }
@@ -456,7 +457,7 @@ private:
          std::lock_guard lock(m_mutex);
          m_aspect = (float)info.videoWidth / (float)info.videoHeight;
       }
-      Log("playing " + PathUtf8(path.filename()) + " (" + std::to_string(info.videoWidth) + "x" + std::to_string(info.videoHeight) + ", decoded at " + std::to_string(w) + "x"
+      Log(m_label + " | playing " + PathUtf8(path.filename()) + " (" + std::to_string(info.videoWidth) + "x" + std::to_string(info.videoHeight) + ", decoded at " + std::to_string(w) + "x"
          + std::to_string(h) + ")");
 
       using clock = std::chrono::steady_clock;
@@ -474,7 +475,7 @@ private:
          MediaOutput out {};
          if (mediaApi->Read(media, &out) < 0 || out.type == MEDIA_OUT_ERROR)
          {
-            Log("error while decoding " + PathUtf8(path.filename()));
+            Log(m_label + " | error while decoding " + PathUtf8(path.filename()));
             ok = Wait(2.0);
             break;
          }
@@ -484,7 +485,7 @@ private:
                break;
             if (mediaApi->Seek(media, 0.0) < 0)
             {
-               Log("cannot loop " + PathUtf8(path.filename()));
+               Log(m_label + " | cannot loop " + PathUtf8(path.filename()));
                ok = Wait(3600.0);
                break;
             }
@@ -559,6 +560,7 @@ private:
       }
    }
 
+   const string m_label; // "<Window> | <table>"
    const vector<fs::path> m_files;
    const int m_imageSeconds;
    const unsigned int m_maxW, m_maxH;
@@ -586,6 +588,7 @@ struct WindowSetup
    string fit = "stretch";
    std::unique_ptr<Player> player;
    bool started = false;
+   uint64_t framesDrawn = 0;
 };
 
 struct DmdRect
@@ -599,6 +602,7 @@ struct DmdRect
 static WindowSetup g_windows[3];
 static DmdRect g_dmdRect;
 static bool g_enabled = false;
+static string g_tableName;
 static bool g_flipY = false;
 static int g_imageSeconds = 10;
 static unsigned int g_maxVideoWidth = 1280;
@@ -698,11 +702,21 @@ static void OnDisplaysChanged(const unsigned int, void*, void*) { g_displaysDirt
 
 static void StopAll()
 {
+   for (int i = 0; i < 3; i++)
+   {
+      const WindowSetup& w = g_windows[i];
+      if (g_enabled && !w.files.empty())
+         Log(string(kWindowNames[i]) + " | " + g_tableName + " | "
+            + (w.framesDrawn ? "shown by MediaLoop (" + std::to_string(w.framesDrawn) + " frames drawn)"
+               : w.started  ? "started, but nothing was drawn (the media did not decode)"
+                            : "not used: another renderer (higher Priority) drew this window"));
+   }
    for (WindowSetup& w : g_windows)
    {
       w.player.reset();
       w.files.clear();
       w.started = false;
+      w.framesDrawn = 0;
    }
    if (g_dmdTex)
    {
@@ -730,6 +744,7 @@ static void OnGameStart(const unsigned int, void*, void*)
    if (tablePath.empty())
       return;
    const fs::path tableFolder = tablePath.parent_path();
+   g_tableName = PathUtf8(tablePath.stem());
    fs::path iniPath = tablePath;
    iniPath.replace_extension(L".ini");
    const IniFile ini = ReadIni(iniPath);
@@ -889,7 +904,7 @@ static int MSGPIAPI OnRender(VPXRenderContext2D* ctx, void*)
       const unsigned int maxW = std::min(g_maxVideoWidth, (unsigned int)W);
       const unsigned int maxH = (unsigned int)std::max(2.f, H * (float)maxW / W);
       Log(string(kWindowNames[i]) + " window " + std::to_string((int)W) + "x" + std::to_string((int)H) + ": starting");
-      win.player = std::make_unique<Player>(win.files, g_imageSeconds, maxW, maxH);
+      win.player = std::make_unique<Player>(string(kWindowNames[i]) + " | " + g_tableName, win.files, g_imageSeconds, maxW, maxH);
    }
    VPXTexture tex = win.player->Current();
    if (tex == nullptr)
@@ -915,6 +930,8 @@ static int MSGPIAPI OnRender(VPXRenderContext2D* ctx, void*)
    DrawTex(ctx, tex, x, y, w, h);
    if (i == 1)
       DrawDmd(ctx, W, H);
+   if (win.framesDrawn++ == 0)
+      Log(string(kWindowNames[i]) + " | " + g_tableName + " | MediaLoop is now drawing this window" + (i == 1 && !g_dmdRect.none && g_display == nullptr ? " (no live DMD to draw on it)" : ""));
    return 1;
 }
 

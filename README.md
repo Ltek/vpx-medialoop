@@ -92,7 +92,9 @@ These also show in VPX's plugin settings (F12).
 
 ## When something does not work
 
-MediaLoop writes `medialoop.log` next to its DLL. It keeps adding to it (VPX reloads its plugins after each table) and starts over once it passes 512 KB; each load starts with a `========` line. For each table it lists
+MediaLoop writes `medialoop.log` next to its DLL. It keeps adding to it (VPX reloads its plugins after each table) and starts over once it passes 512 KB; each load starts with a `========` line. Each media line names the window and the table, for example
+`ScoreView | Medieval Madness | playing (ScoreView) Medieval Madness.mp4 (1920x1080, decoded at 1280x720)`.
+When the table closes, it says for each window whether MediaLoop drew it or another renderer won it. For each table it lists
 the files found for each window, the DMD it found, and each video it plays or could not open.
 
 ## Build

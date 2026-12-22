@@ -1,5 +1,9 @@
 # Changelog
 
+## v2026.12.22.3
+
+- `medialoop.log` names the window and the table on every media line (`ScoreView | Medieval Madness | playing (ScoreView) Medieval Madness.mp4 ...`), says when MediaLoop starts drawing a window, and at the end of the table, for each window with media: shown by MediaLoop (frames drawn), not used because another renderer has a higher priority there, or started but nothing decoded.
+
 ## v2026.12.22.2
 
 - `medialoop.log` is kept across plugin loads: VPX unloads and loads the plugins again when it goes back to its menu after a table, which wiped the table's lines. It starts over once it passes 512 KB.
