@@ -92,10 +92,25 @@ These also show in VPX's plugin settings (F12).
 
 ## When something does not work
 
-MediaLoop writes `medialoop.log` next to its DLL. It keeps adding to it (VPX reloads its plugins after each table) and starts over once it passes 512 KB; each load starts with a `========` line. Each media line names the window and the table, for example
-`ScoreView | Medieval Madness | playing (ScoreView) Medieval Madness.mp4 (1920x1080, decoded at 1280x720)`.
-When the table closes, it says for each window whether MediaLoop drew it or another renderer won it. For each table it lists
-the files found for each window, the DMD it found, and each video it plays or could not open.
+MediaLoop writes to VPX's own log, `vpinball.log`, like the other plugins. Its lines show as
+`[MediaLoop:...]`, at INFO, WARN or ERROR. `vpinball.log` is in VPX's settings folder
+(`Settings\10.9` for the Unified layout started with `VPinballX.cmd` or Popper,
+`%APPDATA%\VPinballX\10.9` for `VPinballX_BGFX64.exe` started on its own).
+
+For each table it logs the files found for each window, the live DMD it found, and each media it
+plays, naming the window and the table:
+
+```
+ScoreView | Medieval Madness | playing (ScoreView) Medieval Madness.mp4 (1920x1080, decoded at 1280x720)
+ScoreView | Medieval Madness | MediaLoop is now drawing this window
+```
+
+When the table closes, it says for each window with media whether MediaLoop drew it, or another
+renderer with a higher priority won it.
+
+To also get these lines in a file of their own, set `LogFile = 1` under `[Plugin.MediaLoop]` in
+`VPinballX.ini`: MediaLoop then writes `medialoop.log` next to its DLL. That file keeps growing across
+VPX starts (VPX reloads its plugins after each table) and starts over once it passes 512 KB.
 
 ## Build
 

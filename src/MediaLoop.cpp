@@ -45,8 +45,9 @@
 #include "plugins/VPXPlugin.h"
 #include "plugins/MediaPlugin.h"
 #include "plugins/ControllerPlugin.h"
+#include "plugins/LoggingPlugin.h"
 
-#define MEDIALOOP_VERSION "2026.12.22.3"
+#define MEDIALOOP_VERSION "2026.12.22.4"
 #define ML_EXPORT extern "C" __declspec(dllexport)
 
 namespace fs = std::filesystem;
@@ -162,8 +163,11 @@ static bool WildMatch(const wchar_t* pat, const wchar_t* str)
 
 // ------------------------------------------------------------------------------------------------ log
 
+// Logs go to VPX's log (vpinball.log) through VPX's logging service, like the other plugins, and, when the
+// LogFile setting is on, also to medialoop.log next to the DLL.
 static std::mutex g_logMutex;
-static fs::path g_logPath;
+static fs::path g_logPath; // empty: no log file
+static LoggingPluginAPI* g_loggingApi = nullptr;
 
 static fs::path PluginFolder()
 {
@@ -174,18 +178,25 @@ static fs::path PluginFolder()
    return fs::path(buf).parent_path();
 }
 
-static void Log(const string& msg)
+static void LogAt(unsigned int level, const char* func, int line, const string& msg)
 {
+   if (g_loggingApi != nullptr)
+      g_loggingApi->Log("MediaLoop", func, line, level, msg.c_str());
    std::lock_guard lock(g_logMutex);
    if (g_logPath.empty())
       return;
    SYSTEMTIME t;
    GetLocalTime(&t);
-   char stamp[32];
-   snprintf(stamp, sizeof(stamp), "%02d:%02d:%02d.%03d ", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds);
+   char stamp[48];
+   snprintf(stamp, sizeof(stamp), "%02d:%02d:%02d.%03d %s ", t.wHour, t.wMinute, t.wSecond, t.wMilliseconds,
+      level >= LPI_LVL_ERROR ? "ERROR" : level >= LPI_LVL_WARN ? "WARN " : "INFO ");
    std::ofstream f(g_logPath, std::ios::app | std::ios::binary);
    f << stamp << msg << "\r\n";
 }
+
+#define LOGI(x) LogAt(LPI_LVL_INFO, __func__, __LINE__, (x))
+#define LOGW(x) LogAt(LPI_LVL_WARN, __func__, __LINE__, (x))
+#define LOGE(x) LogAt(LPI_LVL_ERROR, __func__, __LINE__, (x))
 
 // ------------------------------------------------------------------------------------------------ ini
 
@@ -261,6 +272,7 @@ MSGPI_STRING_VAL_SETTING(fitProp, "Fit", "Fit", "stretch (fill the window) or co
 MSGPI_INT_VAL_SETTING(imageSecondsProp, "ImageSeconds", "Picture time", "Seconds a picture shows when the list has more than one file", true, 1, 600, 10);
 MSGPI_INT_VAL_SETTING(maxVideoWidthProp, "MaxVideoWidth", "Max video width", "Videos are decoded at most this wide (lower uses less CPU)", true, 320, 3840, 1280);
 MSGPI_BOOL_VAL_SETTING(notifyProp, "Notify", "Show what plays", "Show a short notification at game start with the files MediaLoop found", true, true);
+MSGPI_BOOL_VAL_SETTING(logFileProp, "LogFile", "Log file", "Also write MediaLoop's log lines to medialoop.log next to the plugin (they always go to vpinball.log)", true, false);
 MSGPI_BOOL_VAL_SETTING(dmdBlackProp, "DMDBackground", "Black behind the DMD", "Draw a black box behind the live DMD so the media does not show through its dark dots", true, true);
 
 static const char* const kWindowNames[3] = { "Backglass", "ScoreView", "Topper" };
@@ -315,7 +327,7 @@ static vector<fs::path> ResolveFiles(const string& spec, const fs::path& tableFo
       else if (fs::is_regular_file(p, ec) && (IsVideo(p) || IsImage(p)))
          out.push_back(p);
       else
-         Log("  not found or not a picture/video: " + PathUtf8(p));
+         LOGW("  not found or not a picture/video: " + PathUtf8(p));
    }
    return out;
 }
@@ -397,7 +409,7 @@ private:
       std::ifstream f(path, std::ios::binary | std::ios::ate);
       if (!f)
       {
-         Log(m_label + " | cannot read picture " + PathUtf8(path));
+         LOGE(m_label + " | cannot read picture " + PathUtf8(path));
          return;
       }
       const std::streamsize size = f.tellg();
@@ -407,10 +419,10 @@ private:
       VPXTexture tex = vpxApi->CreateTexture(data.data(), (int)size);
       if (tex == nullptr)
       {
-         Log(m_label + " | cannot decode picture " + PathUtf8(path.filename()));
+         LOGE(m_label + " | cannot decode picture " + PathUtf8(path.filename()));
          return;
       }
-      Log(m_label + " | showing picture " + PathUtf8(path.filename()));
+      LOGI(m_label + " | showing picture " + PathUtf8(path.filename()));
       VPXTexture old = nullptr;
       {
          std::lock_guard lock(m_mutex);
@@ -428,20 +440,20 @@ private:
    {
       if (mediaApi == nullptr)
       {
-         Log("VPX media service not available: videos cannot play (VPX 10.9 build 7447 or newer is needed)");
+         LOGE("VPX media service not available: videos cannot play (VPX 10.9 build 7447 or newer is needed)");
          return Wait(3600.0);
       }
       Media media = mediaApi->Open(PathUtf8(path).c_str(), MEDIA_OPEN_DEFAULT);
       if (media == nullptr)
       {
-         Log(m_label + " | cannot open video " + PathUtf8(path));
+         LOGE(m_label + " | cannot open video " + PathUtf8(path));
          return Wait(5.0);
       }
       MediaInfo info {};
       mediaApi->GetInfo(media, &info);
       if (info.videoWidth == 0 || info.videoHeight == 0)
       {
-         Log(m_label + " | no video stream in " + PathUtf8(path.filename()));
+         LOGE(m_label + " | no video stream in " + PathUtf8(path.filename()));
          mediaApi->Close(media);
          return Wait(5.0);
       }
@@ -457,7 +469,7 @@ private:
          std::lock_guard lock(m_mutex);
          m_aspect = (float)info.videoWidth / (float)info.videoHeight;
       }
-      Log(m_label + " | playing " + PathUtf8(path.filename()) + " (" + std::to_string(info.videoWidth) + "x" + std::to_string(info.videoHeight) + ", decoded at " + std::to_string(w) + "x"
+      LOGI(m_label + " | playing " + PathUtf8(path.filename()) + " (" + std::to_string(info.videoWidth) + "x" + std::to_string(info.videoHeight) + ", decoded at " + std::to_string(w) + "x"
          + std::to_string(h) + ")");
 
       using clock = std::chrono::steady_clock;
@@ -475,7 +487,7 @@ private:
          MediaOutput out {};
          if (mediaApi->Read(media, &out) < 0 || out.type == MEDIA_OUT_ERROR)
          {
-            Log(m_label + " | error while decoding " + PathUtf8(path.filename()));
+            LOGE(m_label + " | error while decoding " + PathUtf8(path.filename()));
             ok = Wait(2.0);
             break;
          }
@@ -485,7 +497,7 @@ private:
                break;
             if (mediaApi->Seek(media, 0.0) < 0)
             {
-               Log(m_label + " | cannot loop " + PathUtf8(path.filename()));
+               LOGE(m_label + " | cannot loop " + PathUtf8(path.filename()));
                ok = Wait(3600.0);
                break;
             }
@@ -633,7 +645,7 @@ static DmdRect ParseDmdRect(const string& value)
    const vector<string> parts = Split(v, ',');
    if (parts.size() != 4)
    {
-      Log("DMD position '" + value + "' is not x,y,w,h: using auto");
+      LOGW("DMD position '" + value + "' is not x,y,w,h: using auto");
       return r;
    }
    for (int i = 0; i < 4; i++)
@@ -692,10 +704,10 @@ static void RefreshDisplays()
    g_segCount = seg.count;
    g_dmdUploaded = false;
    if (g_display)
-      Log("live display: " + std::to_string(g_display->width) + "x" + std::to_string(g_display->height) + " (" + std::to_string(g_displays.size()) + " display source(s), "
+      LOGI("live display: " + std::to_string(g_display->width) + "x" + std::to_string(g_display->height) + " (" + std::to_string(g_displays.size()) + " display source(s), "
          + std::to_string(g_segCount) + " segment display(s))");
    else
-      Log("no live DMD (" + std::to_string(g_segCount) + " segment display(s))");
+      LOGI("no live DMD (" + std::to_string(g_segCount) + " segment display(s))");
 }
 
 static void OnDisplaysChanged(const unsigned int, void*, void*) { g_displaysDirty = true; }
@@ -706,7 +718,7 @@ static void StopAll()
    {
       const WindowSetup& w = g_windows[i];
       if (g_enabled && !w.files.empty())
-         Log(string(kWindowNames[i]) + " | " + g_tableName + " | "
+         LOGI(string(kWindowNames[i]) + " | " + g_tableName + " | "
             + (w.framesDrawn ? "shown by MediaLoop (" + std::to_string(w.framesDrawn) + " frames drawn)"
                : w.started  ? "started, but nothing was drawn (the media did not decode)"
                             : "not used: another renderer (higher Priority) drew this window"));
@@ -749,11 +761,11 @@ static void OnGameStart(const unsigned int, void*, void*)
    iniPath.replace_extension(L".ini");
    const IniFile ini = ReadIni(iniPath);
    const string sec = "Plugin.MediaLoop";
-   Log("---- " + PathUtf8(tablePath.filename()) + (ini.empty() ? " (no table .ini)" : ""));
+   LOGI("---- " + PathUtf8(tablePath.filename()) + (ini.empty() ? " (no table .ini)" : ""));
 
    if (const string* en = IniGet(ini, sec, "Enable"); en && (*en == "0" || Lower(*en) == "false"))
    {
-      Log("switched off for this table (Enable = 0)");
+      LOGI("switched off for this table (Enable = 0)");
       return;
    }
    g_enabled = true;
@@ -781,13 +793,13 @@ static void OnGameStart(const unsigned int, void*, void*)
       g_windows[i].fit = fit;
       if (Lower(spec) == "none" || Lower(spec) == "off" || spec.empty())
       {
-         Log(string(kWindowNames[i]) + ": none" + (own ? " (table .ini)" : ""));
+         LOGI(string(kWindowNames[i]) + ": none" + (own ? " (table .ini)" : ""));
          continue;
       }
       g_windows[i].files = ResolveFiles(spec, tableFolder);
-      Log(string(kWindowNames[i]) + ": '" + spec + "'" + (own ? " (table .ini)" : "") + " -> " + std::to_string(g_windows[i].files.size()) + " file(s)");
+      LOGI(string(kWindowNames[i]) + ": '" + spec + "'" + (own ? " (table .ini)" : "") + " -> " + std::to_string(g_windows[i].files.size()) + " file(s)");
       for (const fs::path& f : g_windows[i].files)
-         Log("  " + PathUtf8(f));
+         LOGI("  " + PathUtf8(f));
       if (!g_windows[i].files.empty())
          summary += string(summary.empty() ? "" : ", ") + kWindowNames[i] + " " + PathUtf8(g_windows[i].files.front().filename())
             + (g_windows[i].files.size() > 1 ? " +" + std::to_string(g_windows[i].files.size() - 1) : "");
@@ -796,7 +808,7 @@ static void OnGameStart(const unsigned int, void*, void*)
    if (!dmdOwn)
       dmdOwn = IniGet(ini, sec, "DMD");
    g_dmdRect = ParseDmdRect(dmdOwn ? *dmdOwn : string(dmdProp_Val));
-   Log(string("DMD position: ") + (dmdOwn ? *dmdOwn + " (table .ini)" : string(dmdProp_Val)));
+   LOGI(string("DMD position: ") + (dmdOwn ? *dmdOwn + " (table .ini)" : string(dmdProp_Val)));
    if (notifyProp_Val && !summary.empty())
       vpxApi->PushNotification(("MediaLoop: " + summary).c_str(), 6000);
 }
@@ -903,7 +915,7 @@ static int MSGPIAPI OnRender(VPXRenderContext2D* ctx, void*)
       win.started = true;
       const unsigned int maxW = std::min(g_maxVideoWidth, (unsigned int)W);
       const unsigned int maxH = (unsigned int)std::max(2.f, H * (float)maxW / W);
-      Log(string(kWindowNames[i]) + " window " + std::to_string((int)W) + "x" + std::to_string((int)H) + ": starting");
+      LOGI(string(kWindowNames[i]) + " window " + std::to_string((int)W) + "x" + std::to_string((int)H) + ": starting");
       win.player = std::make_unique<Player>(string(kWindowNames[i]) + " | " + g_tableName, win.files, g_imageSeconds, maxW, maxH);
    }
    VPXTexture tex = win.player->Current();
@@ -931,7 +943,7 @@ static int MSGPIAPI OnRender(VPXRenderContext2D* ctx, void*)
    if (i == 1)
       DrawDmd(ctx, W, H);
    if (win.framesDrawn++ == 0)
-      Log(string(kWindowNames[i]) + " | " + g_tableName + " | MediaLoop is now drawing this window" + (i == 1 && !g_dmdRect.none && g_display == nullptr ? " (no live DMD to draw on it)" : ""));
+      LOGI(string(kWindowNames[i]) + " | " + g_tableName + " | MediaLoop is now drawing this window" + (i == 1 && !g_dmdRect.none && g_display == nullptr ? " (no live DMD to draw on it)" : ""));
    return 1;
 }
 
@@ -956,25 +968,34 @@ ML_EXPORT void MediaLoopPluginLoad(const uint32_t sessionId, const MsgPluginAPI*
    msgApi = api;
    endpointId = sessionId;
    {
+      const unsigned int getLoggingApiId = msgApi->GetMsgID(LOGPI_NAMESPACE, LOGPI_MSG_GET_API);
+      msgApi->BroadcastMsg(endpointId, getLoggingApiId, &g_loggingApi);
+      msgApi->ReleaseMsgID(getLoggingApiId);
+      if (g_loggingApi != nullptr && g_loggingApi->version != 1)
+         g_loggingApi = nullptr;
+   }
+   msgApi->RegisterSetting(endpointId, &logFileProp);
+   if (logFileProp_Val)
+   {
       std::lock_guard lock(g_logMutex);
       g_logPath = PluginFolder() / L"medialoop.log";
-      // VPX unloads and loads the plugins again when it goes back to its menu after a table, so the log is
+      // VPX unloads and loads the plugins again when it goes back to its menu after a table, so the file is
       // kept across loads; it starts over only once it grows past 512 KB
       std::error_code ec;
       if (fs::file_size(g_logPath, ec) > 512 * 1024 && !ec)
          std::ofstream(g_logPath, std::ios::trunc | std::ios::binary);
    }
-   Log("======== VPX MediaLoop " MEDIALOOP_VERSION " loaded");
+   LOGI("======== VPX MediaLoop " MEDIALOOP_VERSION " loaded");
 
    msgApi->BroadcastMsg(endpointId, getVpxApiId = msgApi->GetMsgID(VPXPI_NAMESPACE, VPXPI_MSG_GET_API), &vpxApi);
    msgApi->BroadcastMsg(endpointId, getMediaApiId = msgApi->GetMsgID(MEDIAPI_NAMESPACE, MEDIAPI_MSG_GET_API), &mediaApi);
    if (vpxApi == nullptr)
-      Log("VPX API not found: this VPX build is not supported");
+      LOGE("VPX API not found: this VPX build is not supported");
    if (mediaApi == nullptr)
-      Log("VPX media service not found: pictures work, videos do not (needs VPX 10.9 build 7447 or newer)");
+      LOGE("VPX media service not found: pictures work, videos do not (needs VPX 10.9 build 7447 or newer)");
    else if (mediaApi->version != 1)
    {
-      Log("VPX media service version " + std::to_string(mediaApi->version) + " is not supported: videos are off");
+      LOGE("VPX media service version " + std::to_string(mediaApi->version) + " is not supported: videos are off");
       mediaApi = nullptr;
    }
 
@@ -998,7 +1019,7 @@ ML_EXPORT void MediaLoopPluginLoad(const uint32_t sessionId, const MsgPluginAPI*
    if (dmdProp_Val[0] == '\0' && fitProp_Val[0] == '\0' && maxVideoWidthProp_Val == 0)
    {
       // The host did not load the settings: use the defaults
-      Log("settings were not loaded by VPX: using the defaults");
+      LOGW("settings were not loaded by VPX: using the defaults");
       scoreViewProp_Set(scoreViewProp.stringDef.defVal);
       backglassProp_Set(backglassProp.stringDef.defVal);
       topperProp_Set(topperProp.stringDef.defVal);
@@ -1009,7 +1030,7 @@ ML_EXPORT void MediaLoopPluginLoad(const uint32_t sessionId, const MsgPluginAPI*
       notifyProp_Set(notifyProp.boolDef.defVal);
       dmdBlackProp_Set(dmdBlackProp.boolDef.defVal);
    }
-   Log(string("settings: ScoreView='") + scoreViewProp_Val + "' Backglass='" + backglassProp_Val + "' Topper='" + topperProp_Val + "' DMD='" + dmdProp_Val + "'");
+   LOGI(string("settings: ScoreView='") + scoreViewProp_Val + "' Backglass='" + backglassProp_Val + "' Topper='" + topperProp_Val + "' DMD='" + dmdProp_Val + "'");
 }
 
 ML_EXPORT void MediaLoopPluginUnload()
@@ -1022,7 +1043,12 @@ ML_EXPORT void MediaLoopPluginUnload()
    msgApi->BroadcastMsg(endpointId, onAuxRendererChgId, nullptr);
    for (unsigned int id : { onGetAuxRendererId, onAuxRendererChgId, onGameStartId, onGameEndId, onDisplayChgId, getDisplaySrcId, getSegSrcId, getVpxApiId, getMediaApiId })
       msgApi->ReleaseMsgID(id);
-   Log("unloaded");
+   LOGI("unloaded");
+   {
+      std::lock_guard lock(g_logMutex);
+      g_logPath.clear();
+   }
+   g_loggingApi = nullptr;
    vpxApi = nullptr;
    mediaApi = nullptr;
    msgApi = nullptr;
