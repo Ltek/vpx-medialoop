@@ -46,7 +46,7 @@
 #include "plugins/MediaPlugin.h"
 #include "plugins/ControllerPlugin.h"
 
-#define MEDIALOOP_VERSION "2026.12.22.1"
+#define MEDIALOOP_VERSION "2026.12.22.2"
 #define ML_EXPORT extern "C" __declspec(dllexport)
 
 namespace fs = std::filesystem;
@@ -941,9 +941,13 @@ ML_EXPORT void MediaLoopPluginLoad(const uint32_t sessionId, const MsgPluginAPI*
    {
       std::lock_guard lock(g_logMutex);
       g_logPath = PluginFolder() / L"medialoop.log";
-      std::ofstream f(g_logPath, std::ios::trunc | std::ios::binary);
+      // VPX unloads and loads the plugins again when it goes back to its menu after a table, so the log is
+      // kept across loads; it starts over only once it grows past 512 KB
+      std::error_code ec;
+      if (fs::file_size(g_logPath, ec) > 512 * 1024 && !ec)
+         std::ofstream(g_logPath, std::ios::trunc | std::ios::binary);
    }
-   Log("VPX MediaLoop " MEDIALOOP_VERSION " loaded");
+   Log("======== VPX MediaLoop " MEDIALOOP_VERSION " loaded");
 
    msgApi->BroadcastMsg(endpointId, getVpxApiId = msgApi->GetMsgID(VPXPI_NAMESPACE, VPXPI_MSG_GET_API), &vpxApi);
    msgApi->BroadcastMsg(endpointId, getMediaApiId = msgApi->GetMsgID(MEDIAPI_NAMESPACE, MEDIAPI_MSG_GET_API), &mediaApi);

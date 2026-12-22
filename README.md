@@ -92,7 +92,7 @@ These also show in VPX's plugin settings (F12).
 
 ## When something does not work
 
-MediaLoop writes `medialoop.log` next to its DLL, new on every VPX start. For each table it lists
+MediaLoop writes `medialoop.log` next to its DLL. It keeps adding to it (VPX reloads its plugins after each table) and starts over once it passes 512 KB; each load starts with a `========` line. For each table it lists
 the files found for each window, the DMD it found, and each video it plays or could not open.
 
 ## Build
