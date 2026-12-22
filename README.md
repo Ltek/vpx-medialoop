@@ -8,7 +8,7 @@ and needs no PuP pack.
 The typical use: Popper's FullDMD video around the DMD while you play, whether the table was
 started from Popper or straight from VPX.
 
-Built for VPX 10.9 build 7447 (it uses VPX's media service for plugins). A later VPX build may change the plugin interface and need a rebuild.
+Built for VPX 10.9 RC2 (build 7468) and works on RC1 (build 7447); it uses VPX's media service for plugins. A later VPX build may change the plugin interface and need a rebuild.
 
 ## Install
 
@@ -123,4 +123,4 @@ tools/build.sh      # -> dist/medialoop/
 ## License
 
 GPLv3 or later, because it is built on VPX's plugin headers (`include/plugins`, from the
-`v10.9.0-7447` release of [vpinball/vpinball](https://github.com/vpinball/vpinball)), which are GPLv3+.
+`v10.9.0-7468` release of [vpinball/vpinball](https://github.com/vpinball/vpinball)), which are GPLv3+.

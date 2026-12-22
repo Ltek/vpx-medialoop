@@ -47,7 +47,7 @@
 #include "plugins/ControllerPlugin.h"
 #include "plugins/LoggingPlugin.h"
 
-#define MEDIALOOP_VERSION "2026.12.22.4"
+#define MEDIALOOP_VERSION "2026.12.22.5"
 #define ML_EXPORT extern "C" __declspec(dllexport)
 
 namespace fs = std::filesystem;
@@ -629,6 +629,7 @@ static VPXTexture g_dmdTex = nullptr;
 static unsigned int g_dmdFrameId = 0;
 static bool g_dmdUploaded = false;
 static VPXTexture g_blackTex = nullptr;
+static bool g_unknownFormatLogged = false;
 
 static DmdRect ParseDmdRect(const string& value)
 {
@@ -837,9 +838,18 @@ static void DrawDmd(VPXRenderContext2D* ctx, float W, float H)
       return;
    if (!g_dmdUploaded || frame.frameId != g_dmdFrameId || g_dmdTex == nullptr)
    {
+      // 4 = CTLPI_DISPLAY_FORMAT_SBGRA8888 / VPXTEXFMT_sBGRA8, added in 10.9 RC2 (build 7468); never sent by older builds
       const VPXTextureFormat fmt = g_display->frameFormat == CTLPI_DISPLAY_FORMAT_LUM32F ? VPXTEXFMT_BW32F
          : g_display->frameFormat == CTLPI_DISPLAY_FORMAT_SRGB565                        ? VPXTEXFMT_sRGB565
+         : g_display->frameFormat == CTLPI_DISPLAY_FORMAT_SBGRA8888                      ? VPXTEXFMT_sBGRA8
                                                                                          : VPXTEXFMT_sRGB8;
+      if (g_display->frameFormat > CTLPI_DISPLAY_FORMAT_SBGRA8888)
+      {
+         if (!g_unknownFormatLogged)
+            LOGW("live display uses frame format " + std::to_string(g_display->frameFormat) + ", unknown to this build: the DMD is not drawn");
+         g_unknownFormatLogged = true;
+         return;
+      }
       vpxApi->UpdateTexture(&g_dmdTex, (int)g_display->width, (int)g_display->height, fmt, frame.frame);
       g_dmdFrameId = frame.frameId;
       g_dmdUploaded = true;

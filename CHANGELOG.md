@@ -1,5 +1,9 @@
 # Changelog
 
+## v2026.12.22.5
+
+- Built against the plugin headers of VPX 10.9 RC2 (build 7468). Draws live DMDs in the 32-bit BGRA frame format RC2 added (`CTLPI_DISPLAY_FORMAT_SBGRA8888`); earlier builds read them as RGB and drew them wrong. A format this build does not know is logged once and the DMD is not drawn. Still works on RC1 (build 7447).
+
 ## v2026.12.22.4
 
 - MediaLoop logs to VPX's own `vpinball.log`, through VPX's logging service like the other plugins (`[MediaLoop:...]`, INFO, WARN or ERROR), so its lines sit in order with VPX's and the PuP plugin's. `medialoop.log` is now optional: `LogFile = 1` under `[Plugin.MediaLoop]` (off by default).
