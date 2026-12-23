@@ -8,12 +8,22 @@ and needs no PuP pack.
 The typical use: Popper's FullDMD video around the DMD while you play, whether the table was
 started from Popper or straight from VPX.
 
+**The gap it fills:** in 10.8, Popper showed each table's FullDMD video or image on the DMD screen and
+the DMD sat on top of it. VPX 10.9 draws the DMD screen itself, so that media is gone unless the table
+has a PuP pack (the PuP plugin draws it) or B2S backglass art. MediaLoop brings it back for every other
+table.
+
+**[⬇️ Download the plugin ZIP](https://github.com/Ltek/vpx-medialoop/raw/release-files/vpx-medialoop-latest.zip)** (always the newest build; every file is on the
+[release-files branch](https://github.com/Ltek/vpx-medialoop/tree/release-files)). The
+[VPX Migration Wizard](https://github.com/Ltek/vpx-migration-wizard) installs and sets it up for you
+(Health Check, *DMD & FullDMD: tables without a PuP pack*).
+
 Built for VPX 10.9 RC2 (build 7468) and works on RC1 (build 7447); it uses VPX's media service for plugins. A later VPX build may change the plugin interface and need a rebuild.
 
 ## Install
 
 1. Close VPX.
-2. Copy the `medialoop` folder into VPX's `plugins` folder, so you have
+2. Unzip the [plugin ZIP](https://github.com/Ltek/vpx-medialoop/raw/release-files/vpx-medialoop-latest.zip) and copy its `medialoop` folder into VPX's `plugins` folder, so you have
    `...\VPinballX\plugins\medialoop\plugin.cfg` and `plugin-medialoop64.dll`.
 3. Switch the plugin on in `VPinballX.ini` (or in VPX's plugin settings):
 
