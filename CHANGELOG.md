@@ -1,5 +1,9 @@
 # Changelog
 
+## v2026.12.23.7
+
+- The message at game start that names the files MediaLoop found is off by default. `Notify = 1` under `[Plugin.MediaLoop]` switches it on, in `VPinballX.ini` (every table), in a table's own `.ini` (that table only), or in VPX's plugin settings. `vpinball.log` lists the files either way.
+
 ## v2026.12.23.6
 
 - The black box behind the live DMD (`DMDBackground = 1`, the default) is drawn where the DMD is. It was flipped top to bottom (at 720 − y − height on a 720-pixel screen), so it sat above or below the DMD unless the DMD was in the middle of the screen. Tables that set `DMDBackground = 0` to hide it can take that line out again.

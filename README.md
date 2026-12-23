@@ -89,7 +89,7 @@ defaults for every table (`ScoreView`, `Backglass`, `Topper`, `DMD`, `Fit`, `Ima
 | Key | Value |
 |---|---|
 | `MaxVideoWidth` | Videos are decoded at most this wide (default 1280). Lower uses less CPU. |
-| `Notify` | `1` (default): a short message at game start says which files MediaLoop found. |
+| `Notify` | `0` (default): no message on screen. `1`: a short message at game start says which files MediaLoop found. Also works in a table's own `.ini`. `vpinball.log` lists the files either way. |
 
 These also show in VPX's plugin settings (F12).
 

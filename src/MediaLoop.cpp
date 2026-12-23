@@ -47,7 +47,7 @@
 #include "plugins/ControllerPlugin.h"
 #include "plugins/LoggingPlugin.h"
 
-#define MEDIALOOP_VERSION "2026.12.23.6"
+#define MEDIALOOP_VERSION "2026.12.23.7"
 #define ML_EXPORT extern "C" __declspec(dllexport)
 
 namespace fs = std::filesystem;
@@ -271,7 +271,7 @@ MSGPI_STRING_VAL_SETTING(dmdProp, "DMD", "DMD position", "Where the live DMD is 
 MSGPI_STRING_VAL_SETTING(fitProp, "Fit", "Fit", "stretch (fill the window) or contain (keep the media's shape)", true, "stretch", 32);
 MSGPI_INT_VAL_SETTING(imageSecondsProp, "ImageSeconds", "Picture time", "Seconds a picture shows when the list has more than one file", true, 1, 600, 10);
 MSGPI_INT_VAL_SETTING(maxVideoWidthProp, "MaxVideoWidth", "Max video width", "Videos are decoded at most this wide (lower uses less CPU)", true, 320, 3840, 1280);
-MSGPI_BOOL_VAL_SETTING(notifyProp, "Notify", "Show what plays", "Show a short notification at game start with the files MediaLoop found", true, true);
+MSGPI_BOOL_VAL_SETTING(notifyProp, "Notify", "Show what plays", "Show a short notification at game start with the files MediaLoop found", true, false);
 MSGPI_BOOL_VAL_SETTING(logFileProp, "LogFile", "Log file", "Also write MediaLoop's log lines to medialoop.log next to the plugin (they always go to vpinball.log)", true, false);
 MSGPI_BOOL_VAL_SETTING(dmdBlackProp, "DMDBackground", "Black behind the DMD", "Draw a black box behind the live DMD so the media does not show through its dark dots", true, true);
 
@@ -810,7 +810,10 @@ static void OnGameStart(const unsigned int, void*, void*)
       dmdOwn = IniGet(ini, sec, "DMD");
    g_dmdRect = ParseDmdRect(dmdOwn ? *dmdOwn : string(dmdProp_Val));
    LOGI(string("DMD position: ") + (dmdOwn ? *dmdOwn + " (table .ini)" : string(dmdProp_Val)));
-   if (notifyProp_Val && !summary.empty())
+   bool notify = notifyProp_Val != 0;
+   if (const string* s = IniGet(ini, sec, "Notify"))
+      notify = *s == "1" || Lower(*s) == "true";
+   if (notify && !summary.empty())
       vpxApi->PushNotification(("MediaLoop: " + summary).c_str(), 6000);
 }
 
