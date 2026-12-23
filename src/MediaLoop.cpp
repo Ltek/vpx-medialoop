@@ -47,7 +47,7 @@
 #include "plugins/ControllerPlugin.h"
 #include "plugins/LoggingPlugin.h"
 
-#define MEDIALOOP_VERSION "2026.12.22.5"
+#define MEDIALOOP_VERSION "2026.12.23.6"
 #define ML_EXPORT extern "C" __declspec(dllexport)
 
 namespace fs = std::filesystem;
@@ -828,7 +828,8 @@ static void DrawTex(VPXRenderContext2D* ctx, VPXTexture tex, float x, float y, f
       ctx->DrawImage(ctx, tex, 1.f, 1.f, 1.f, 1.f, 0.f, 0.f, (float)info->width, th, 0.f, 0.f, 0.f, x, y, w, h);
 }
 
-// Draws the live DMD on the ScoreView media. Coordinates: render space has its origin at the bottom left.
+// Draws the live DMD on the ScoreView media. ScoreView.DMD is measured from the top left. VPX's DrawImage takes
+// top-down coordinates (as for the media), DrawDisplay bottom-up ones, so the black box and the DMD get different y.
 static void DrawDmd(VPXRenderContext2D* ctx, float W, float H)
 {
    if (g_dmdRect.none || g_display == nullptr)
@@ -878,7 +879,7 @@ static void DrawDmd(VPXRenderContext2D* ctx, float W, float H)
       w = v[2];
       h = v[3];
    }
-   const float ry = H - y - h; // to bottom up
+   const float ry = H - y - h; // bottom up, for DrawDisplay
    if (g_dmdBlack)
    {
       if (g_blackTex == nullptr)
@@ -887,7 +888,7 @@ static void DrawDmd(VPXRenderContext2D* ctx, float W, float H)
          vpxApi->UpdateTexture(&g_blackTex, 1, 1, VPXTEXFMT_sRGBA8, black);
       }
       if (g_blackTex)
-         ctx->DrawImage(ctx, g_blackTex, 1.f, 1.f, 1.f, 1.f, 0.f, 0.f, 1.f, 1.f, 0.f, 0.f, 0.f, x, ry, w, h);
+         ctx->DrawImage(ctx, g_blackTex, 1.f, 1.f, 1.f, 1.f, 0.f, 0.f, 1.f, 1.f, 0.f, 0.f, 0.f, x, y, w, h); // top down, as DrawTex
    }
    const unsigned int family = g_display->hardware & CTLPI_DISPLAY_HARDWARE_FAMILY_MASK;
    const VPXDisplayRenderStyle style = family == CTLPI_DISPLAY_HARDWARE_RGB_LED ? VPXDMDStyle_Colorized

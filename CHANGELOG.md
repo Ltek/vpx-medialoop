@@ -1,5 +1,9 @@
 # Changelog
 
+## v2026.12.23.6
+
+- The black box behind the live DMD (`DMDBackground = 1`, the default) is drawn where the DMD is. It was flipped top to bottom (at 720 − y − height on a 720-pixel screen), so it sat above or below the DMD unless the DMD was in the middle of the screen. Tables that set `DMDBackground = 0` to hide it can take that line out again.
+
 ## v2026.12.22.5
 
 - Built against the plugin headers of VPX 10.9 RC2 (build 7468). Draws live DMDs in the 32-bit BGRA frame format RC2 added (`CTLPI_DISPLAY_FORMAT_SBGRA8888`); earlier builds read them as RGB and drew them wrong. A format this build does not know is logged once and the DMD is not drawn. Still works on RC1 (build 7447).
