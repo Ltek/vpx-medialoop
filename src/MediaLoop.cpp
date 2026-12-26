@@ -47,7 +47,7 @@
 #include "plugins/ControllerPlugin.h"
 #include "plugins/LoggingPlugin.h"
 
-#define MEDIALOOP_VERSION "2026.12.23.7"
+#define MEDIALOOP_VERSION "2026.12.26.8"
 #define ML_EXPORT extern "C" __declspec(dllexport)
 
 namespace fs = std::filesystem;
@@ -675,10 +675,19 @@ static void RefreshDisplays()
       msgApi->BroadcastMsg(endpointId, getDisplaySrcId, &msg);
       g_displays.resize(std::min<size_t>(msg.count, g_displays.size()));
    }
+   // A video screen beside the DMD (Ghostbusters' Ecto-Goggles, which PinMAME marks as CRT) is larger than the DMD:
+   // take it only when the game has nothing else, as VPX's PinMAME plugin does
+   const auto isScreen = [](const DisplaySrcId& s) {
+      const unsigned int family = s.hardware & CTLPI_DISPLAY_HARDWARE_FAMILY_MASK;
+      return family == CTLPI_DISPLAY_HARDWARE_CRT_DISPLAY || family == CTLPI_DISPLAY_HARDWARE_LCD_DISPLAY;
+   };
+   const bool hasDmd = std::any_of(g_displays.begin(), g_displays.end(), [&](const DisplaySrcId& s) { return !isScreen(s); });
    // Default display: the largest, then color over monochrome, then RGB888, then the first of an endpoint
    unsigned int bestSize = 0;
    for (const DisplaySrcId& s : g_displays)
    {
+      if (hasDmd && isScreen(s))
+         continue;
       const unsigned int size = s.width * s.height;
       if (g_display == nullptr || bestSize < size
          || (bestSize == size && g_display->frameFormat != s.frameFormat && g_display->frameFormat == CTLPI_DISPLAY_FORMAT_LUM32F)

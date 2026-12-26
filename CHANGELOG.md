@@ -1,5 +1,10 @@
 # Changelog
 
+## v2026.12.26.8
+
+- A game with a small video screen beside its DMD (Stern Ghostbusters' Ecto-Goggles) shows the DMD on the media again.
+  MediaLoop took the largest display, which was the video screen, so the DMD looked blank.
+
 ## v2026.12.23.7
 
 - The message at game start that names the files MediaLoop found is off by default. `Notify = 1` under `[Plugin.MediaLoop]` switches it on, in `VPinballX.ini` (every table), in a table's own `.ini` (that table only), or in VPX's plugin settings. `vpinball.log` lists the files either way.
