@@ -125,6 +125,9 @@ Backglass.Fade = 0.5
 
 With `Order = shuffle`, the `O` files still play first, in their order.
 
+[VPX Screen Manager](https://github.com/Ltek/vpx-screen-manager) edits all of this per table (Screens, *MediaLoop:
+what plays on each window*), and checks each run time as it is typed.
+
 ## What it leaves to others
 
 - The ScoreView of a table that brings its own screen for it: a `.nix` named like the table with a ScoreView
