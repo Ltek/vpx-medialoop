@@ -36,6 +36,7 @@
 #include <map>
 #include <memory>
 #include <mutex>
+#include <random>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -47,7 +48,7 @@
 #include "plugins/ControllerPlugin.h"
 #include "plugins/LoggingPlugin.h"
 
-#define MEDIALOOP_VERSION "2027.01.01.9"
+#define MEDIALOOP_VERSION "2027.01.01.10"
 #define ML_EXPORT extern "C" __declspec(dllexport)
 
 namespace fs = std::filesystem;
@@ -277,18 +278,12 @@ MSGPI_BOOL_VAL_SETTING(dmdBlackProp, "DMDBackground", "Black behind the DMD", "D
 
 static const char* const kWindowNames[3] = { "Backglass", "ScoreView", "Topper" };
 
-// The table's own screen for a window, which MediaLoop then leaves alone: a .directb2s named like the table (B2S
-// loads that one) for the Backglass, a .nix named like the table with a ScoreView layout (a VPMU game's LCD, say)
-// for the ScoreView. "" when the table has none for that window.
+// The table's own screen for a window, which MediaLoop then leaves alone: a .nix named like the table with a
+// ScoreView layout (a VPMU game's LCD, say) for the ScoreView. "" when the table has none for that window. A B2S
+// backglass is not one: on the Backglass VPX's priorities decide between it and MediaLoop (B2S 20, MediaLoop 0
+// unless a table or VPinballX.ini raises it), so MediaLoop only covers a B2S where the user asked for that.
 static string OwnScreen(const fs::path& tablePath, int window)
 {
-   std::error_code ec;
-   if (window == 0)
-   {
-      fs::path b2s = tablePath;
-      b2s.replace_extension(L".directb2s");
-      return fs::is_regular_file(b2s, ec) ? PathUtf8(b2s.filename()) : string();
-   }
    if (window == 1)
    {
       fs::path nix = tablePath;
@@ -362,17 +357,162 @@ static vector<fs::path> ResolveFiles(const string& spec, const fs::path& tableFo
    return out;
 }
 
+// ------------------------------------------------------------------------------------------------ timing
+
+// One file's run time, as written in <Window>.Seconds (a comma separated list, one value per file in play order):
+//   7      7 seconds (a shorter video loops, a longer one is cut)      empty or 0  the default (a video plays to its
+//   E      a video plays once to its end (a picture: the default)      end, a picture shows ImageSeconds)
+//   S      stays until the table ends (a video loops): nothing after it plays
+//   R4-10  a random time between 4 and 10 seconds, picked each time the file comes up
+//   L3     a video plays 3 times (a picture: 3 x ImageSeconds)
+//   O...   once: only in the first round, then skipped ("O", "O5", "OE", "OR3-6", "OL2", "OS")
+// Letters in either case; spaces are ignored. A value that cannot be read is the default, and says so (bad).
+struct Timing
+{
+   enum Kind { Default, Seconds, End, Stay, Random, Loop } kind = Default;
+   double a = 0.0, b = 0.0; // Seconds: a; Random: a..b
+   int n = 0;               // Loop: times
+   bool once = false;
+   bool bad = false;
+   string text;             // as written, for the log
+};
+
+static bool ParseNumber(const string& s, double& v)
+{
+   if (s.empty() || s.find_first_not_of("0123456789.") != string::npos || std::count(s.begin(), s.end(), '.') > 1)
+      return false;
+   v = atof(s.c_str());
+   return true;
+}
+
+static Timing ParseTiming(const string& written)
+{
+   Timing t;
+   string s;
+   for (char c : written)
+      if (c != ' ' && c != '\t')
+         s += (char)std::tolower((unsigned char)c);
+   t.text = s;
+   if (!s.empty() && s[0] == 'o')
+   {
+      t.once = true;
+      s.erase(0, 1);
+   }
+   double v = 0.0;
+   if (s.empty() || s == "0")
+      t.kind = Timing::Default;
+   else if (s == "e")
+      t.kind = Timing::End;
+   else if (s == "s")
+      t.kind = Timing::Stay;
+   else if (s[0] == 'r')
+   {
+      const size_t dash = s.find('-');
+      double lo = 0.0, hi = 0.0;
+      if (dash != string::npos && ParseNumber(s.substr(1, dash - 1), lo) && ParseNumber(s.substr(dash + 1), hi) && lo > 0.0 && hi >= lo)
+      {
+         t.kind = Timing::Random;
+         t.a = lo;
+         t.b = hi;
+      }
+      else
+         t.bad = true;
+   }
+   else if (s[0] == 'l')
+   {
+      double times = 0.0;
+      if (ParseNumber(s.substr(1), times) && times >= 1.0 && times == (double)(int)times)
+      {
+         t.kind = Timing::Loop;
+         t.n = (int)times;
+      }
+      else
+         t.bad = true;
+   }
+   else if (ParseNumber(s, v) && v > 0.0)
+   {
+      t.kind = Timing::Seconds;
+      t.a = v;
+   }
+   else
+      t.bad = true;
+   if (t.bad)
+      t.kind = Timing::Default;
+   return t;
+}
+
+// One Timing per file: the list's values in order; more values than files are ignored, fewer: the default
+static vector<Timing> ParseTimings(const string& list, size_t files)
+{
+   vector<Timing> out(files);
+   size_t i = 0, start = 0;
+   while (i < files && start <= list.size())
+   {
+      const size_t comma = list.find(',', start);
+      out[i++] = ParseTiming(list.substr(start, comma == string::npos ? string::npos : comma - start));
+      if (comma == string::npos)
+         break;
+      start = comma + 1;
+   }
+   return out;
+}
+
+// The files of one round, as indexes: round 0 plays every file, later rounds leave out the "once" ones. In file
+// order, or shuffled (the once files first, in their order, then the others in a new random order each round).
+static vector<size_t> RoundOrder(const vector<Timing>& t, int round, bool shuffle, std::mt19937& rng)
+{
+   vector<size_t> once, rest;
+   for (size_t i = 0; i < t.size(); i++)
+      (t[i].once ? once : rest).push_back(i);
+   if (shuffle)
+      std::shuffle(rest.begin(), rest.end(), rng);
+   if (round > 0)
+      return rest;
+   if (shuffle)
+   {
+      once.insert(once.end(), rest.begin(), rest.end());
+      return once;
+   }
+   vector<size_t> all(t.size());
+   for (size_t i = 0; i < all.size(); i++)
+      all[i] = i;
+   return all;
+}
+
+// How long a picture shows: seconds, or a negative number for "until the table ends"
+static double PictureSeconds(const Timing& t, int imageSeconds, std::mt19937& rng)
+{
+   switch (t.kind)
+   {
+   case Timing::Seconds: return t.a;
+   case Timing::Random: return std::uniform_real_distribution<double>(t.a, t.b)(rng);
+   case Timing::Loop: return (double)t.n * imageSeconds;
+   case Timing::Stay: return -1.0;
+   default: return (double)imageSeconds;
+   }
+}
+
 // ------------------------------------------------------------------------------------------------ player
 
 // Plays a list of media files on one window, in a worker thread. Videos are decoded through VPX's
 // media service (MediaPlugin) on the worker thread, which copies each due frame into a buffer that the
 // render thread uploads to a texture. Pictures are loaded into a texture (CreateTexture is thread safe).
+// Textures are only made current, kept for a crossfade and deleted on the render thread.
+struct Options
+{
+   vector<Timing> timings; // one per file
+   int imageSeconds = 10;
+   bool shuffle = false;
+   double fade = 0.0;      // seconds of crossfade between two files; 0: a cut
+};
+
 class Player
 {
 public:
-   explicit Player(string label, vector<fs::path> files, int imageSeconds, unsigned int maxW, unsigned int maxH)
-      : m_label(std::move(label)), m_files(std::move(files)), m_imageSeconds(imageSeconds), m_maxW(maxW), m_maxH(maxH)
+   explicit Player(string label, vector<fs::path> files, Options opt, unsigned int maxW, unsigned int maxH)
+      : m_label(std::move(label)), m_files(std::move(files)), m_opt(std::move(opt)), m_maxW(maxW), m_maxH(maxH), m_rng(std::random_device {}())
    {
+      m_opt.timings.resize(m_files.size());
       m_running = true;
       m_thread = std::thread(&Player::Run, this);
    }
@@ -386,24 +526,50 @@ public:
       m_cv.notify_all();
       if (m_thread.joinable())
          m_thread.join();
-      if (m_videoTex)
-         vpxApi->DeleteTexture(m_videoTex);
-      if (m_imageTex)
-         vpxApi->DeleteTexture(m_imageTex);
+      for (VPXTexture t : { m_videoTex, m_imageTex, m_pendingImage, m_fadeTex })
+         if (t)
+            vpxApi->DeleteTexture(t);
    }
 
    // Render thread: the texture to draw, or nullptr when nothing is ready yet
    VPXTexture Current()
    {
       std::lock_guard lock(m_mutex);
+      const bool newItem = m_itemSerial != m_shownSerial && (m_pendingImage != nullptr || m_newPixels);
+      if (newItem)
+      {
+         // the previous file's last picture (what was drawn last, video or picture) stays on top, fading out,
+         // while the new one starts under it
+         VPXTexture leaving = m_lastShown;
+         if (m_fadeTex)
+            vpxApi->DeleteTexture(m_fadeTex);
+         m_fadeTex = nullptr;
+         if (m_opt.fade > 0.0 && leaving)
+         {
+            m_fadeTex = leaving;
+            m_fadeAspect = m_shownAspect;
+            m_fadeStart = std::chrono::steady_clock::now();
+            if (leaving == m_videoTex)
+               m_videoTex = nullptr; // the new file gets a texture of its own
+            if (leaving == m_imageTex)
+               m_imageTex = nullptr;
+         }
+         m_lastShown = nullptr;
+         m_shownSerial = m_itemSerial;
+      }
+      if (m_pendingImage)
+      {
+         if (m_imageTex)
+            vpxApi->DeleteTexture(m_imageTex);
+         m_imageTex = m_pendingImage;
+         m_pendingImage = nullptr;
+         if (const VPXTextureInfo* info = vpxApi->GetTextureInfo(m_imageTex); info && info->height)
+            m_imageAspect = (float)info->width / (float)info->height;
+      }
       if (m_showImage)
       {
-         if (m_imageAspectPending && m_imageTex)
-         {
-            m_imageAspectPending = false;
-            if (const VPXTextureInfo* info = vpxApi->GetTextureInfo(m_imageTex); info && info->height)
-               m_aspect = (float)info->width / (float)info->height;
-         }
+         m_shownAspect = m_imageAspect;
+         m_lastShown = m_imageTex;
          return m_imageTex;
       }
       if (m_newPixels)
@@ -411,20 +577,44 @@ public:
          vpxApi->UpdateTexture(&m_videoTex, (int)m_pixW, (int)m_pixH, VPXTEXFMT_sRGBA8, m_pixels.data());
          m_newPixels = false;
       }
-      return m_haveVideoFrame ? m_videoTex : nullptr;
+      m_shownAspect = m_videoAspect;
+      m_lastShown = m_haveVideoFrame ? m_videoTex : nullptr;
+      return m_lastShown;
    }
 
    float AspectRatio()
    {
       std::lock_guard lock(m_mutex);
-      return m_aspect;
+      return m_shownAspect;
+   }
+
+   // Render thread: the leaving file's picture and how opaque it still is (0: no fade going on)
+   VPXTexture Fading(float& alpha, float& aspect)
+   {
+      std::lock_guard lock(m_mutex);
+      alpha = 0.f;
+      if (m_fadeTex == nullptr)
+         return nullptr;
+      const double t = std::chrono::duration<double>(std::chrono::steady_clock::now() - m_fadeStart).count() / std::max(0.01, m_opt.fade);
+      if (t >= 1.0)
+      {
+         vpxApi->DeleteTexture(m_fadeTex);
+         m_fadeTex = nullptr;
+         return nullptr;
+      }
+      alpha = (float)(1.0 - t);
+      aspect = m_fadeAspect;
+      return m_fadeTex;
    }
 
 private:
-   bool Wait(double seconds) // false when stopping
+   bool Wait(double seconds) // false when stopping; a negative time waits until the table ends
    {
       std::unique_lock lock(m_mutex);
-      m_cv.wait_for(lock, std::chrono::duration<double>(seconds), [this] { return !m_running; });
+      if (seconds < 0.0)
+         m_cv.wait(lock, [this] { return !m_running; });
+      else
+         m_cv.wait_for(lock, std::chrono::duration<double>(seconds), [this] { return !m_running; });
       return m_running;
    }
 
@@ -434,13 +624,19 @@ private:
       return m_running;
    }
 
-   void ShowImage(const fs::path& path)
+   void NextItem()
+   {
+      std::lock_guard lock(m_mutex);
+      m_itemSerial++;
+   }
+
+   bool ShowImage(const fs::path& path)
    {
       std::ifstream f(path, std::ios::binary | std::ios::ate);
       if (!f)
       {
          LOGE(m_label + " | cannot read picture " + PathUtf8(path));
-         return;
+         return false;
       }
       const std::streamsize size = f.tellg();
       f.seekg(0);
@@ -450,23 +646,19 @@ private:
       if (tex == nullptr)
       {
          LOGE(m_label + " | cannot decode picture " + PathUtf8(path.filename()));
-         return;
+         return false;
       }
-      LOGI(m_label + " | showing picture " + PathUtf8(path.filename()));
-      VPXTexture old = nullptr;
-      {
-         std::lock_guard lock(m_mutex);
-         old = m_imageTex;
-         m_imageTex = tex;
-         m_showImage = true;
-         m_imageAspectPending = true; // GetTextureInfo is for the render thread only
-      }
-      if (old)
-         vpxApi->DeleteTexture(old);
+      std::lock_guard lock(m_mutex);
+      if (m_pendingImage) // not taken by the render thread yet: replaced
+         vpxApi->DeleteTexture(m_pendingImage);
+      m_pendingImage = tex;
+      m_showImage = true;
+      return true;
    }
 
-   // Plays one video once (or forever when it is the only file). Returns false when stopping.
-   bool PlayVideo(const fs::path& path, bool loopForever)
+   // Plays one video: `loops` times (-1: until stopped), or for `limit` seconds when that is >= 0 (looping a shorter
+   // video, cutting a longer one). Returns false when stopping.
+   bool PlayVideo(const fs::path& path, int loops, double limit)
    {
       if (mediaApi == nullptr)
       {
@@ -495,18 +687,16 @@ private:
          h = std::max(2u, (unsigned int)(h * scale) & ~1u);
          mediaApi->SetVideoFrameSize(media, w, h);
       }
-      {
-         std::lock_guard lock(m_mutex);
-         m_aspect = (float)info.videoWidth / (float)info.videoHeight;
-      }
-      LOGI(m_label + " | playing " + PathUtf8(path.filename()) + " (" + std::to_string(info.videoWidth) + "x" + std::to_string(info.videoHeight) + ", decoded at " + std::to_string(w) + "x"
-         + std::to_string(h) + ")");
+      const float aspect = (float)info.videoWidth / (float)info.videoHeight;
 
       using clock = std::chrono::steady_clock;
+      const clock::time_point itemStart = clock::now();
       bool haveStart = false;
       clock::time_point wallStart;
       double ptsStart = 0.0;
+      int played = 0;
       bool ok = true;
+      bool first = true;
       while (true)
       {
          if (!Running())
@@ -514,6 +704,8 @@ private:
             ok = false;
             break;
          }
+         if (limit >= 0.0 && std::chrono::duration<double>(clock::now() - itemStart).count() >= limit)
+            break;
          MediaOutput out {};
          if (mediaApi->Read(media, &out) < 0 || out.type == MEDIA_OUT_ERROR)
          {
@@ -523,12 +715,14 @@ private:
          }
          if (out.type == MEDIA_OUT_EOF)
          {
-            if (!loopForever)
+            played++;
+            const bool again = limit >= 0.0 ? true : (loops < 0 || played < loops);
+            if (!again)
                break;
             if (mediaApi->Seek(media, 0.0) < 0)
             {
                LOGE(m_label + " | cannot loop " + PathUtf8(path.filename()));
-               ok = Wait(3600.0);
+               ok = limit >= 0.0 ? Wait(std::max(0.0, limit - std::chrono::duration<double>(clock::now() - itemStart).count())) : Wait(-1.0);
                break;
             }
             haveStart = false;
@@ -550,7 +744,7 @@ private:
             ok = false;
             break;
          }
-         if (now - due > 0.1 && m_haveVideoFrame)
+         if (now - due > 0.1 && !first)
          {
             mediaApi->ReleaseFrame(media, out.videoFrame); // late: skip to catch up
             continue;
@@ -566,6 +760,8 @@ private:
             m_newPixels = true;
             m_haveVideoFrame = true;
             m_showImage = false;
+            m_videoAspect = aspect;
+            first = false;
          }
          mediaApi->ReleaseFrame(media, out.videoFrame);
       }
@@ -573,30 +769,80 @@ private:
       return ok;
    }
 
+   static string Describe(const Timing& t)
+   {
+      string s = t.once ? "once, " : "";
+      switch (t.kind)
+      {
+      case Timing::Seconds: return s + std::to_string(t.a).substr(0, std::to_string(t.a).find('.') + 2) + " s";
+      case Timing::End: return s + "to its end";
+      case Timing::Stay: return s + "until the table ends";
+      case Timing::Random: return s + "random " + std::to_string((int)t.a) + "-" + std::to_string((int)t.b) + " s";
+      case Timing::Loop: return s + std::to_string(t.n) + " times";
+      default: return s + "default";
+      }
+   }
+
    void Run()
    {
-      const bool single = m_files.size() == 1;
-      while (Running())
+      for (size_t i = 0; i < m_files.size(); i++)
       {
-         for (const fs::path& file : m_files)
+         const Timing& t = m_opt.timings[i];
+         LOGI(m_label + " | " + std::to_string(i + 1) + ". " + PathUtf8(m_files[i].filename()) + ": " + Describe(t)
+            + (t.bad ? " ('" + t.text + "' could not be read: the default is used)" : ""));
+         if (t.kind == Timing::Stay && i + 1 < m_files.size())
+            LOGW(m_label + " | " + PathUtf8(m_files[i].filename()) + " stays until the table ends: the files after it never play");
+      }
+      const bool single = m_files.size() == 1;
+      for (int round = 0; Running(); round++)
+      {
+         const vector<size_t> order = RoundOrder(m_opt.timings, round, m_opt.shuffle, m_rng);
+         if (order.empty())
+         {
+            Wait(-1.0); // only "once" files, all played: the last one stays
+            return;
+         }
+         for (size_t k : order)
          {
             if (!Running())
                return;
+            const fs::path& file = m_files[k];
+            const Timing& t = m_opt.timings[k];
+            NextItem();
+            const bool stay = single || t.kind == Timing::Stay;
             if (IsVideo(file))
             {
-               if (!PlayVideo(file, single))
+               int loops = 1;
+               double limit = -1.0;
+               if (stay)
+                  loops = -1;
+               else if (t.kind == Timing::Seconds)
+                  limit = t.a;
+               else if (t.kind == Timing::Random)
+                  limit = std::uniform_real_distribution<double>(t.a, t.b)(m_rng);
+               else if (t.kind == Timing::Loop)
+                  loops = t.n;
+               LOGI(m_label + " | playing " + PathUtf8(file.filename()) + (limit >= 0.0 ? " for " + std::to_string((int)(limit + 0.5)) + " s" : loops < 0 ? " (loops)" : loops > 1 ? " " + std::to_string(loops) + " times" : ""));
+               if (!PlayVideo(file, loops, limit))
                   return;
             }
             else
             {
-               ShowImage(file);
-               if (single)
+               const double seconds = stay ? -1.0 : PictureSeconds(t, m_opt.imageSeconds, m_rng);
+               LOGI(m_label + " | showing picture " + PathUtf8(file.filename()) + (seconds >= 0.0 ? " for " + std::to_string((int)(seconds + 0.5)) + " s" : ""));
+               if (!ShowImage(file))
                {
-                  while (Wait(3600.0)) {}
-                  return;
+                  if (!Wait(stay ? -1.0 : 2.0))
+                     return;
+                  continue;
                }
-               if (!Wait((double)m_imageSeconds))
+               if (!Wait(seconds))
                   return;
+            }
+            if (stay)
+            {
+               Wait(-1.0);
+               return;
             }
          }
       }
@@ -604,8 +850,9 @@ private:
 
    const string m_label; // "<Window> | <table>"
    const vector<fs::path> m_files;
-   const int m_imageSeconds;
+   Options m_opt;
    const unsigned int m_maxW, m_maxH;
+   std::mt19937 m_rng;
    std::thread m_thread;
    std::mutex m_mutex;
    std::condition_variable m_cv;
@@ -616,10 +863,16 @@ private:
    bool m_newPixels = false;
    bool m_haveVideoFrame = false;
    bool m_showImage = false;
-   bool m_imageAspectPending = false;
-   float m_aspect = 16.f / 9.f;
-   VPXTexture m_videoTex = nullptr; // render thread only
+   VPXTexture m_pendingImage = nullptr; // made by the worker, taken over by the render thread
+   float m_videoAspect = 16.f / 9.f;
+   uint64_t m_itemSerial = 0, m_shownSerial = 0;
+   // Render thread only (touched under m_mutex, in Current / Fading)
+   float m_imageAspect = 16.f / 9.f, m_shownAspect = 16.f / 9.f, m_fadeAspect = 16.f / 9.f;
+   VPXTexture m_videoTex = nullptr;
    VPXTexture m_imageTex = nullptr;
+   VPXTexture m_fadeTex = nullptr;
+   VPXTexture m_lastShown = nullptr; // one of the above (not owned): what was drawn last
+   std::chrono::steady_clock::time_point m_fadeStart;
 };
 
 // ------------------------------------------------------------------------------------------------ per game
@@ -627,6 +880,7 @@ private:
 struct WindowSetup
 {
    vector<fs::path> files;
+   Options opt;
    string fit = "stretch";
    std::unique_ptr<Player> player;
    bool started = false;
@@ -767,6 +1021,7 @@ static void StopAll()
    {
       w.player.reset();
       w.files.clear();
+      w.opt = Options {};
       w.started = false;
       w.framesDrawn = 0;
    }
@@ -834,10 +1089,13 @@ static void OnGameStart(const unsigned int, void*, void*)
          }
       }
       const string spec = own ? *own : string(globals[i]);
+      // a key for this window (ScoreView.Fit), else for every window (Fit)
+      auto windowKey = [&](const string& key) {
+         const string* v = IniGet(ini, sec, string(kWindowNames[i]) + "." + key);
+         return v ? v : IniGet(ini, sec, key);
+      };
       const string fit = [&] {
-         const string* f = IniGet(ini, sec, string(kWindowNames[i]) + ".Fit");
-         if (!f)
-            f = IniGet(ini, sec, "Fit");
+         const string* f = windowKey("Fit");
          return Lower(f ? *f : string(fitProp_Val));
       }();
       g_windows[i].fit = fit;
@@ -847,7 +1105,16 @@ static void OnGameStart(const unsigned int, void*, void*)
          continue;
       }
       g_windows[i].files = ResolveFiles(spec, tableFolder);
-      LOGI(string(kWindowNames[i]) + ": '" + spec + "'" + (own ? " (table .ini)" : "") + " -> " + std::to_string(g_windows[i].files.size()) + " file(s)");
+      Options& opt = g_windows[i].opt;
+      opt.imageSeconds = g_imageSeconds;
+      const string* seconds = windowKey("Seconds");
+      opt.timings = ParseTimings(seconds ? *seconds : string(), g_windows[i].files.size());
+      const string* order = windowKey("Order");
+      opt.shuffle = order && Lower(Trim(*order)) == "shuffle";
+      if (const string* fade = windowKey("Fade"))
+         opt.fade = std::clamp(atof(fade->c_str()), 0.0, 10.0);
+      LOGI(string(kWindowNames[i]) + ": '" + spec + "'" + (own ? " (table .ini)" : "") + " -> " + std::to_string(g_windows[i].files.size()) + " file(s)"
+         + (seconds ? ", Seconds = " + *seconds : "") + (opt.shuffle ? ", shuffled" : "") + (opt.fade > 0.0 ? ", fade " + std::to_string(opt.fade).substr(0, 4) + " s" : ""));
       for (const fs::path& f : g_windows[i].files)
          LOGI("  " + PathUtf8(f));
       if (!g_windows[i].files.empty())
@@ -868,16 +1135,16 @@ static void OnGameStart(const unsigned int, void*, void*)
 
 static void OnGameEnd(const unsigned int, void*, void*) { StopAll(); }
 
-static void DrawTex(VPXRenderContext2D* ctx, VPXTexture tex, float x, float y, float w, float h)
+static void DrawTex(VPXRenderContext2D* ctx, VPXTexture tex, float x, float y, float w, float h, float alpha = 1.f)
 {
    const VPXTextureInfo* info = vpxApi->GetTextureInfo(tex);
    if (info == nullptr || info->width == 0 || info->height == 0)
       return;
    const float th = (float)info->height;
    if (g_flipY)
-      ctx->DrawImage(ctx, tex, 1.f, 1.f, 1.f, 1.f, 0.f, th, (float)info->width, -th, 0.f, 0.f, 0.f, x, y, w, h);
+      ctx->DrawImage(ctx, tex, 1.f, 1.f, 1.f, alpha, 0.f, th, (float)info->width, -th, 0.f, 0.f, 0.f, x, y, w, h);
    else
-      ctx->DrawImage(ctx, tex, 1.f, 1.f, 1.f, 1.f, 0.f, 0.f, (float)info->width, th, 0.f, 0.f, 0.f, x, y, w, h);
+      ctx->DrawImage(ctx, tex, 1.f, 1.f, 1.f, alpha, 0.f, 0.f, (float)info->width, th, 0.f, 0.f, 0.f, x, y, w, h);
 }
 
 // Draws the live DMD on the ScoreView media. ScoreView.DMD is measured from the top left. VPX's DrawImage takes
@@ -979,7 +1246,7 @@ static int MSGPIAPI OnRender(VPXRenderContext2D* ctx, void*)
       const unsigned int maxW = std::min(g_maxVideoWidth, (unsigned int)W);
       const unsigned int maxH = (unsigned int)std::max(2.f, H * (float)maxW / W);
       LOGI(string(kWindowNames[i]) + " window " + std::to_string((int)W) + "x" + std::to_string((int)H) + ": starting");
-      win.player = std::make_unique<Player>(string(kWindowNames[i]) + " | " + g_tableName, win.files, g_imageSeconds, maxW, maxH);
+      win.player = std::make_unique<Player>(string(kWindowNames[i]) + " | " + g_tableName, win.files, win.opt, maxW, maxH);
    }
    VPXTexture tex = win.player->Current();
    if (tex == nullptr)
@@ -987,10 +1254,10 @@ static int MSGPIAPI OnRender(VPXRenderContext2D* ctx, void*)
 
    ctx->srcWidth = W;
    ctx->srcHeight = H;
-   float x = 0.f, y = 0.f, w = W, h = H;
-   if (win.fit == "contain")
-   {
-      const float ar = win.player->AspectRatio();
+   auto place = [&](float ar, float& x, float& y, float& w, float& h) {
+      x = 0.f, y = 0.f, w = W, h = H;
+      if (win.fit != "contain" || ar <= 0.f)
+         return;
       if (W / H > ar)
       {
          w = H * ar;
@@ -1001,8 +1268,17 @@ static int MSGPIAPI OnRender(VPXRenderContext2D* ctx, void*)
          h = W / ar;
          y = (H - h) * 0.5f;
       }
-   }
+   };
+   float x, y, w, h;
+   place(win.player->AspectRatio(), x, y, w, h);
    DrawTex(ctx, tex, x, y, w, h);
+   float fadeAlpha = 0.f, fadeAspect = 0.f;
+   if (VPXTexture leaving = win.player->Fading(fadeAlpha, fadeAspect); leaving != nullptr && fadeAlpha > 0.f)
+   {
+      float fx, fy, fw, fh;
+      place(fadeAspect, fx, fy, fw, fh);
+      DrawTex(ctx, leaving, fx, fy, fw, fh, fadeAlpha); // the file before, fading out over the new one
+   }
    if (i == 1)
       DrawDmd(ctx, W, H);
    if (win.framesDrawn++ == 0)

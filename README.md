@@ -80,6 +80,9 @@ ScoreView.DMD = 218,500,1512,496           ; where the live DMD sits on the Scor
 | `DMDBackground` | `1` (default): a black box behind the DMD so the media does not show through its dark dots. `0`: no box. |
 | `Fit` (or `ScoreView.Fit`, `Backglass.Fit`, `Topper.Fit`) | `stretch` (default, fills the window) or `contain` (keeps the media's shape). |
 | `ImageSeconds` | Seconds a picture shows in a list (default 10). |
+| `Seconds` (or `ScoreView.Seconds`, `Backglass.Seconds`, `Topper.Seconds`) | How long each file plays, in play order, separated by commas. See [Run times](#run-times). |
+| `Order` (or `<Window>.Order`) | `shuffle`: a new random order each round. Default: by file name (or as listed). |
+| `Fade` (or `<Window>.Fade`) | Seconds of crossfade between two files (up to 10). Default 0: a cut. |
 | `Enable` | `0` switches MediaLoop off for this table. |
 | `FlipY` | `1` if the media shows upside down. |
 
@@ -93,11 +96,43 @@ defaults for every table (`ScoreView`, `Backglass`, `Topper`, `DMD`, `Fit`, `Ima
 
 These also show in VPX's plugin settings (F12).
 
+### Run times
+
+`Seconds` gives each file its own time, one value per file in the order they play (by file name for a
+`*` pattern, or as listed with `|`). More values than files: the extras are ignored. Fewer: the rest
+play as by default.
+
+| Value | Meaning |
+|---|---|
+| `7` | 7 seconds. A shorter video loops until then, a longer one is cut. `2.5` works too. |
+| empty or `0` | The default: a video plays to its end, a picture shows `ImageSeconds`. |
+| `E` | A video plays once to its end. (A picture: the default.) |
+| `S` | Stays until the table ends: a video loops, a picture stays. Nothing after it plays. |
+| `R4-10` | A random time between 4 and 10 seconds, picked again each time the file comes up. |
+| `L3` | A video plays 3 times. (A picture: 3 × `ImageSeconds`.) |
+| `O` | Once: only in the first round, then skipped. Alone (`O`) or before any value: `O5`, `OE`, `OR3-6`, `OL2`. |
+
+Letters may be upper or lower case; spaces are ignored. A value that cannot be read plays as the
+default, and `vpinball.log` says so. One file alone always loops (a picture stays).
+
+```ini
+[Plugin.MediaLoop]
+Backglass = medias\(ScoreView)*
+Backglass.Seconds = OE, 8, R4-10, L2, S     ; an intro once, 8 s, 4 to 10 s, twice, then stays
+Backglass.Order = shuffle
+Backglass.Fade = 0.5
+```
+
+With `Order = shuffle`, the `O` files still play first, in their order.
+
 ## What it leaves to others
 
-- A window the table brings its own screen for: the Backglass when a `.directb2s` named like the table is beside it
-  (B2S shows it), the ScoreView when a `.nix` named like the table has a ScoreView layout (a VPMU game's LCD, for
-  one). To play MediaLoop's files there anyway, name them under that window in the table's own `.ini`.
+- The ScoreView of a table that brings its own screen for it: a `.nix` named like the table with a ScoreView
+  layout (a VPMU game's LCD, for one). To play MediaLoop's files there anyway, name them under `ScoreView` in the
+  table's own `.ini`.
+- A B2S backglass, unless you raise MediaLoop above it: on the Backglass, B2S has priority 20 and MediaLoop 0 when
+  nothing sets it. `[Backglass] Priority.MediaLoop = 25` in a table's `.ini` plays MediaLoop's media there instead,
+  for that table only.
 - A window with no media for the table: MediaLoop draws nothing there, so the next renderer shows.
 - A ScoreView where the table has only segment (alphanumeric) displays and no DMD: left to Nixie,
   which draws the segments. EM tables without any display get the media alone.

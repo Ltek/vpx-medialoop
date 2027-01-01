@@ -1,5 +1,20 @@
 # Changelog
 
+## v2027.01.01.10
+
+- **A run time for each file:** `Seconds` (or `ScoreView.Seconds`, `Backglass.Seconds`, `Topper.Seconds`) takes one
+  value per file, in play order: seconds (`7`, `2.5`), empty or `0` for the default, `E` (a video to its end), `S`
+  (stays until the table ends), `R4-10` (a random time), `L3` (a video 3 times) and `O` before any of them (once:
+  only in the first round). Extra values are ignored; missing ones are the default. See the README's Run times.
+- **`Order = shuffle`:** a new random order each round; the once files still play first.
+- **`Fade = 0.5`:** a crossfade between two files, in seconds (0, the default, is a cut).
+- **A B2S backglass is covered only when you raise MediaLoop above it.** 2027.01.01.9 left the Backglass to a
+  table's `.directb2s` whatever the priorities; now VPX's priorities decide there (B2S 20, MediaLoop 0 unless set),
+  so `[Backglass] Priority.MediaLoop = 25` in a table's `.ini` plays MediaLoop's media over that table's B2S. A
+  table's own ScoreView `.nix` still keeps the DMD screen.
+- `vpinball.log` lists each file with its run time, and says when a value could not be read or when the files
+  after an `S` never play.
+
 ## v2027.01.01.9
 
 - **A table that brings its own screen for a window keeps it.** A `.directb2s` named like the table leaves the
