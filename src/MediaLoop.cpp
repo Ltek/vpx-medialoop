@@ -47,7 +47,7 @@
 #include "plugins/ControllerPlugin.h"
 #include "plugins/LoggingPlugin.h"
 
-#define MEDIALOOP_VERSION "2026.12.26.8"
+#define MEDIALOOP_VERSION "2027.01.01.9"
 #define ML_EXPORT extern "C" __declspec(dllexport)
 
 namespace fs = std::filesystem;
@@ -276,6 +276,36 @@ MSGPI_BOOL_VAL_SETTING(logFileProp, "LogFile", "Log file", "Also write MediaLoop
 MSGPI_BOOL_VAL_SETTING(dmdBlackProp, "DMDBackground", "Black behind the DMD", "Draw a black box behind the live DMD so the media does not show through its dark dots", true, true);
 
 static const char* const kWindowNames[3] = { "Backglass", "ScoreView", "Topper" };
+
+// The table's own screen for a window, which MediaLoop then leaves alone: a .directb2s named like the table (B2S
+// loads that one) for the Backglass, a .nix named like the table with a ScoreView layout (a VPMU game's LCD, say)
+// for the ScoreView. "" when the table has none for that window.
+static string OwnScreen(const fs::path& tablePath, int window)
+{
+   std::error_code ec;
+   if (window == 0)
+   {
+      fs::path b2s = tablePath;
+      b2s.replace_extension(L".directb2s");
+      return fs::is_regular_file(b2s, ec) ? PathUtf8(b2s.filename()) : string();
+   }
+   if (window == 1)
+   {
+      fs::path nix = tablePath;
+      nix.replace_extension(L".nix");
+      std::ifstream f(nix, std::ios::binary);
+      if (!f)
+         return string();
+      string line;
+      while (std::getline(f, line))
+      {
+         line = Trim(line);
+         if (line.size() > 1 && line[0] == '-' && Lower(Trim(line.substr(1))).rfind("scoreview", 0) == 0)
+            return PathUtf8(nix.filename());
+      }
+   }
+   return string();
+}
 
 static int WindowIndex(VPXWindowId w)
 {
@@ -793,6 +823,16 @@ static void OnGameStart(const unsigned int, void*, void*)
    for (int i = 0; i < 3; i++)
    {
       const string* own = IniGet(ini, sec, kWindowNames[i]);
+      // a table that brings its own screen for this window keeps it, unless its .ini names MediaLoop's files there
+      if (!own)
+      {
+         if (const string mine = OwnScreen(tablePath, i); !mine.empty())
+         {
+            LOGI(string(kWindowNames[i]) + ": left to the table's own " + mine + " (name files under " + kWindowNames[i]
+               + " in the table's .ini to play them there anyway)");
+            continue;
+         }
+      }
       const string spec = own ? *own : string(globals[i]);
       const string fit = [&] {
          const string* f = IniGet(ini, sec, string(kWindowNames[i]) + ".Fit");

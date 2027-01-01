@@ -95,6 +95,9 @@ These also show in VPX's plugin settings (F12).
 
 ## What it leaves to others
 
+- A window the table brings its own screen for: the Backglass when a `.directb2s` named like the table is beside it
+  (B2S shows it), the ScoreView when a `.nix` named like the table has a ScoreView layout (a VPMU game's LCD, for
+  one). To play MediaLoop's files there anyway, name them under that window in the table's own `.ini`.
 - A window with no media for the table: MediaLoop draws nothing there, so the next renderer shows.
 - A ScoreView where the table has only segment (alphanumeric) displays and no DMD: left to Nixie,
   which draws the segments. EM tables without any display get the media alone.

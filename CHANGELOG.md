@@ -1,5 +1,13 @@
 # Changelog
 
+## v2027.01.01.9
+
+- **A table that brings its own screen for a window keeps it.** A `.directb2s` named like the table leaves the
+  Backglass to B2S, and a `.nix` named like the table with a ScoreView layout (a VPMU game's LCD, for one) leaves the
+  ScoreView to it. MediaLoop played the table's FullDMD video there instead, with the game's screen drawn small in
+  its DMD box (Batman 66 SLE). To play MediaLoop's files on such a window anyway, name them under that window in the
+  table's own `.ini` (`ScoreView = ...`). `vpinball.log` says which windows were left to the table.
+
 ## v2026.12.26.8
 
 - A game with a small video screen beside its DMD (Stern Ghostbusters' Ecto-Goggles) shows the DMD on the media again.
